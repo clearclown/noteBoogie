@@ -13,7 +13,7 @@ use crate::models::{Audiobook, BookFigure, ChapterEpisode, ProfileLite, SourceLi
 type DbResult<T> = Result<T, surrealdb::Error>;
 
 const AB_FIELDS: &str = "type::string(id) AS id, name, source_id, briefing, \
-     chapter_count, type::string(created) AS created";
+     chapter_count, type::string(created) AS created, mode";
 
 pub async fn list_audiobooks(db: &Surreal<Any>) -> DbResult<Vec<Audiobook>> {
     let q = format!("SELECT {AB_FIELDS} FROM audiobook ORDER BY created DESC");
@@ -97,14 +97,16 @@ pub async fn create_audiobook(
     source_id: Option<&str>,
     briefing: &str,
     chapter_count: i64,
+    mode: &str,
 ) -> DbResult<String> {
     db.query(
         // created is set explicitly so schemaless test DBs (mem://) match the
         // SCHEMAFULL default from migration 24.
         "CREATE type::thing('audiobook', $aid) SET \
          name = $name, source_id = $src, briefing = $br, chapter_count = $cc, \
-         created = time::now() RETURN NONE",
+         mode = $mode, created = time::now() RETURN NONE",
     )
+    .bind(("mode", mode.to_string()))
     .bind(("aid", id_part.to_string()))
     .bind(("name", name.to_string()))
     .bind(("src", source_id.map(|s| s.to_string())))
@@ -179,27 +181,57 @@ pub async fn get_figure_path(db: &Surreal<Any>, figure_full_id: &str) -> DbResul
 /// Everything needed to re-run one chapter's generation.
 #[derive(Debug, serde::Deserialize)]
 pub struct ChapterRetryInfo {
+    /// Full episode id ("episode:<part>").
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Display name announced by narration ("第1章 …").
+    #[serde(default)]
+    pub name: Option<String>,
     pub content: Option<String>,
     pub briefing: Option<String>,
     pub episode_profile_name: Option<String>,
     pub speaker_profile_name: Option<String>,
+    /// The parent audiobook's mode (None on pre-migration-33 rows = commentary).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
+
+const RETRY_FIELDS: &str = "type::string(id) AS id, name, content, briefing, \
+     episode_profile.name AS episode_profile_name, \
+     speaker_profile.name AS speaker_profile_name, audiobook.mode AS mode";
 
 /// Load a chapter episode's stored inputs for a retry (by full episode id).
 pub async fn get_chapter_retry_info(
     db: &Surreal<Any>,
     episode_full_id: &str,
 ) -> DbResult<Option<ChapterRetryInfo>> {
+    let q = format!(
+        "SELECT {RETRY_FIELDS} FROM episode WHERE type::string(id) = $id AND audiobook != NONE"
+    );
     let mut rows: Vec<ChapterRetryInfo> = db
-        .query(
-            "SELECT content, briefing, episode_profile.name AS episode_profile_name, \
-             speaker_profile.name AS speaker_profile_name \
-             FROM episode WHERE type::string(id) = $id AND audiobook != NONE",
-        )
+        .query(q)
         .bind(("id", episode_full_id.to_string()))
         .await?
         .take(0)?;
     Ok(rows.drain(..).next())
+}
+
+/// Chapters of an audiobook that have no audio yet (never generated, failed,
+/// or orphaned by a gateway restart mid-generation), in reading order.
+pub async fn get_unfinished_chapters(
+    db: &Surreal<Any>,
+    audiobook_full_id: &str,
+) -> DbResult<Vec<ChapterRetryInfo>> {
+    let q = format!(
+        "SELECT {RETRY_FIELDS}, chapter_index FROM episode \
+         WHERE type::string(audiobook) = $ab \
+         AND (audio_file = NONE OR audio_file = NULL OR audio_file = '') \
+         ORDER BY chapter_index ASC"
+    );
+    db.query(q)
+        .bind(("ab", audiobook_full_id.to_string()))
+        .await?
+        .take(0)
 }
 
 /// Clear a chapter's failure state before re-running it.

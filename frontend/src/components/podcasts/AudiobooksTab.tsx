@@ -12,6 +12,7 @@ import {
   Pause,
   Plus,
   Play,
+  RotateCw,
   SkipBack,
   SkipForward,
   ThumbsDown,
@@ -51,7 +52,7 @@ import { sourcesApi } from '@/lib/api/sources'
 import { useEpisodeProfiles, useSpeakerProfiles } from '@/lib/hooks/use-podcasts'
 import { useAudiobookPlayerStore } from '@/lib/stores/audiobook-player-store'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { AudiobookChapter } from '@/lib/types/audiobooks'
+import { AudiobookChapter, AudiobookMode } from '@/lib/types/audiobooks'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 function AudiobookDetailView({
@@ -107,6 +108,35 @@ function AudiobookDetailView({
     }
   }, [downloadableIds, detail?.name, t])
 
+  // 音声のない章（失敗・ゲートウェイ再起動で取り残された章）をまとめて再投入する。
+  const [resuming, setResuming] = useState(false)
+  const unfinishedCount = useMemo(
+    () => chapters.filter((c) => !c.audio_file).length,
+    [chapters]
+  )
+  const handleResume = useCallback(async () => {
+    setResuming(true)
+    try {
+      const result = await audiobooksApi.resume(audiobookId)
+      if (result.status === 'processing') {
+        toast.success(
+          t('podcasts.audiobookResumeQueued', { count: result.queued })
+        )
+      } else if (result.status === 'already_running') {
+        toast.info(t('podcasts.audiobookResumeRunning'))
+      } else {
+        toast.info(t('podcasts.audiobookResumeComplete'))
+      }
+      await queryClient.invalidateQueries({
+        queryKey: AUDIOBOOK_QUERY_KEYS.audiobook(audiobookId),
+      })
+    } catch {
+      toast.error(t('podcasts.audiobookResumeFailed'))
+    } finally {
+      setResuming(false)
+    }
+  }, [audiobookId, queryClient, t])
+
   const advance = (step: number) => {
     if (currentIndex < 0) return
     let next = currentIndex + step
@@ -157,10 +187,32 @@ function AudiobookDetailView({
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <h2 className="text-lg font-semibold">{detail?.name}</h2>
+        {detail?.mode === 'narration' ? (
+          <Badge variant="secondary">{t('podcasts.audiobookModeNarration')}</Badge>
+        ) : null}
+        {unfinishedCount > 0 ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            onClick={() => void handleResume()}
+            disabled={resuming}
+            aria-label={t('podcasts.audiobookResumeUnfinished')}
+          >
+            {resuming ? (
+              <Loader2 className="h-4 w-4 animate-spin sm:mr-1" />
+            ) : (
+              <RotateCw className="h-4 w-4 sm:mr-1" />
+            )}
+            <span className="hidden sm:inline">
+              {t('podcasts.audiobookResumeUnfinished')} ({unfinishedCount})
+            </span>
+          </Button>
+        ) : null}
         <Button
           variant="outline"
           size="sm"
-          className="ml-auto"
+          className={unfinishedCount > 0 ? undefined : 'ml-auto'}
           onClick={handleDownloadAll}
           disabled={zipping || downloadableIds.length === 0}
         >
@@ -436,6 +488,7 @@ function GenerateAudiobookDialog({
   const [name, setName] = useState('')
   const [episodeProfile, setEpisodeProfile] = useState('book_navigator')
   const [speakerProfile, setSpeakerProfile] = useState('book_navigator_mentor')
+  const [mode, setMode] = useState<AudiobookMode>('commentary')
   const { data: sources } = useQuery({
     queryKey: ['sources', 'all-for-audiobook'],
     queryFn: () => sourcesApi.list({ limit: 100 }),
@@ -456,6 +509,7 @@ function GenerateAudiobookDialog({
         source_id: sourceId,
         episode_profile: episodeProfile,
         speaker_profile: speakerProfile,
+        mode,
       })
       onOpenChange(false)
     } catch (error) {
@@ -500,12 +554,48 @@ function GenerateAudiobookDialog({
               onChange={(event) => setName(event.target.value)}
             />
           </label>
+          <fieldset className="space-y-1">
+            <legend className="text-sm font-medium">{t('podcasts.audiobookModeLabel')}</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {(['commentary', 'narration'] as const).map((value) => (
+                <label
+                  key={value}
+                  className={`flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm ${
+                    mode === value ? 'border-primary bg-primary/5' : ''
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="audiobook-mode"
+                    className="mt-1"
+                    value={value}
+                    checked={mode === value}
+                    onChange={() => setMode(value)}
+                  />
+                  <span>
+                    <span className="block font-medium">
+                      {value === 'narration'
+                        ? t('podcasts.audiobookModeNarration')
+                        : t('podcasts.audiobookModeCommentary')}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {value === 'narration'
+                        ? t('podcasts.audiobookModeNarrationDesc')
+                        : t('podcasts.audiobookModeCommentaryDesc')}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
           <div className="grid grid-cols-2 gap-3">
             <label className="block text-sm font-medium">
               {t('podcasts.audiobookScriptProfile')}
               <select
                 className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
                 value={episodeProfile}
+                disabled={mode === 'narration'}
+                title={mode === 'narration' ? t('podcasts.audiobookModeNarrationNoScript') : undefined}
                 onChange={(event) => setEpisodeProfile(event.target.value)}
               >
                 {(episodeProfiles ?? []).map((profile) => (
@@ -659,6 +749,11 @@ export function AudiobooksTab() {
                   String(audiobook.chapter_count ?? 0)
                 )}
               </Badge>
+              {audiobook.mode === 'narration' ? (
+                <Badge variant="outline" className="ml-2">
+                  {t('podcasts.audiobookModeNarration')}
+                </Badge>
+              ) : null}
             </CardContent>
           </Card>
         ) : null

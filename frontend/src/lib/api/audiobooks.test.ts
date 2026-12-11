@@ -104,4 +104,24 @@ describe('audiobooksApi', () => {
     fetchMock.mockResolvedValue({ ok: false, status: 404 })
     await expect(audiobooksApi.delete('audiobook:z')).rejects.toThrow('404')
   })
+  it('resumes unfinished chapters with a POST and returns the summary', async () => {
+    fetchMock.mockResolvedValue(
+      okJson({ status: 'processing', id: 'audiobook:z', queued: 2, already_running: 0 })
+    )
+    const result = await audiobooksApi.resume('audiobook:z')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8088/audiobooks/audiobook%3Az/resume',
+      expect.objectContaining({ method: 'POST' })
+    )
+    expect(result.queued).toBe(2)
+    fetchMock.mockResolvedValue({ ok: false, status: 404 })
+    await expect(audiobooksApi.resume('audiobook:z')).rejects.toThrow('404')
+  })
+
+  it('treats a retry of an in-flight chapter (409) as already handled', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 409 })
+    await expect(audiobooksApi.retryChapter('episode:c1')).resolves.toBeUndefined()
+    fetchMock.mockResolvedValue({ ok: false, status: 500 })
+    await expect(audiobooksApi.retryChapter('episode:c1')).rejects.toThrow('500')
+  })
 })

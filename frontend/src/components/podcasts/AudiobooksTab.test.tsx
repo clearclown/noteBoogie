@@ -13,6 +13,7 @@ vi.mock('@/lib/api/audiobooks', () => ({
     delete: vi.fn(),
     generate: vi.fn(),
     retryChapter: vi.fn(),
+    resume: vi.fn(),
     figureImageUrl: (id: string) => `http://gw/figures/${id}/image`,
   },
 }))
@@ -392,8 +393,73 @@ describe('AudiobooksTab detail view', () => {
         source_id: 'source:s1',
         episode_profile: 'book_navigator_budget',
         speaker_profile: 'book_navigator_mentor_eco',
+        mode: 'commentary',
       })
     )
+  })
+
+  it('starts a verbatim narration and disables the script profile', async () => {
+    vi.mocked(audiobooksApi.list).mockResolvedValue([])
+    vi.mocked(audiobooksApi.generate).mockResolvedValue({
+      audiobook_id: 'audiobook:new',
+      audiobook_name: '本',
+      chapter_count: 8,
+      status: 'processing',
+    })
+    renderTab()
+    fireEvent.click(await screen.findByText('podcasts.audiobookGenerate'))
+    await screen.findByText('podcasts.audiobookGenerateTitle')
+
+    const [sourceSelect, profileSelect] = screen.getAllByRole(
+      'combobox'
+    ) as HTMLSelectElement[]
+    await waitFor(() =>
+      expect(sourceSelect.querySelectorAll('option').length).toBeGreaterThan(1)
+    )
+    fireEvent.change(sourceSelect, { target: { value: 'source:s1' } })
+    expect(profileSelect).not.toBeDisabled()
+    fireEvent.click(screen.getByRole('radio', { name: /podcasts.audiobookModeNarration/ }))
+    expect(profileSelect).toBeDisabled()
+
+    fireEvent.click(screen.getByText('podcasts.audiobookGenerateStart'))
+    await waitFor(() =>
+      expect(audiobooksApi.generate).toHaveBeenCalledWith(
+        expect.objectContaining({ source_id: 'source:s1', mode: 'narration' })
+      )
+    )
+  })
+
+  it('resumes unfinished chapters from the header', async () => {
+    vi.mocked(audiobooksApi.resume).mockReset().mockResolvedValue({
+      status: 'processing',
+      id: 'audiobook:a',
+      queued: 1,
+      already_running: 0,
+    })
+    await openDetail()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'podcasts.audiobookResumeUnfinished' })
+    )
+    await waitFor(() =>
+      expect(audiobooksApi.resume).toHaveBeenCalledWith('audiobook:a')
+    )
+  })
+
+  it('hides the resume button when every chapter has audio', async () => {
+    vi.mocked(audiobooksApi.list).mockResolvedValue([AUDIOBOOK])
+    vi.mocked(audiobooksApi.get).mockResolvedValue({
+      ...DETAIL,
+      mode: 'narration',
+      chapters: [DETAIL.chapters[0], DETAIL.chapters[2]],
+    })
+    vi.mocked(audiobooksApi.listFigures).mockResolvedValue([])
+    renderTab()
+    fireEvent.click(await screen.findByText('コンサル頭のつくり方'))
+    await screen.findByText('第1章：序')
+    expect(
+      screen.queryByRole('button', { name: 'podcasts.audiobookResumeUnfinished' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('podcasts.audiobookModeNarration')).toBeInTheDocument()
   })
 
   it('retries a failed chapter from the tracklist', async () => {

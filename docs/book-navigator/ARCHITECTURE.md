@@ -16,17 +16,22 @@ SurrealDB
   ├─ notebook / source(full_text) / reference
   ├─ book_figure（migration 25: 図＋キャプション＋章対応）
   ├─ source_embedding（workerが embed_source ジョブで生成）
-  └─ audiobook / episode（migration 24/26: 章リンク・生成エラー）
+  └─ audiobook / episode（migration 24/26/33: 章リンク・生成エラー・形式 mode）
   │
   ├─ FastAPI :5055 …… chat / ask（LangGraph）・章音声の配信・mentor REST（/api/mentor/*）
   ├─ MCP stdio …… scripts/book_mcp_server.py（search/ask/figures）
   └─ Rust gateway :8088（reinhardt-web）
-        │  POST /audiobooks/generate
+        │  POST /audiobooks/generate（mode: commentary | narration）
         │    章分割（chapters.rs）→ 章episode作成 → tokio::spawn ループ
+        │  POST /audiobooks/{id}/resume … 音声の無い章を再投入
+        │  POST /chapters/{id}/retry …… 1章だけ再投入（生成中なら 409）
+        │    生成中の章はプロセス内レジストリで claim し、二重生成を防ぐ
         ▼
      Python sidecar :50069（gRPC / protos/podcast.proto）
-        transcript LLM → **品質ゲート**（採点→未達なら批評付き再生成1回→棄却）→ TTS → mp3
+        解説: transcript LLM → **品質ゲート**（採点→未達なら批評付き再生成1回→棄却）→ TTS → mp3
         （採点は eval_transcript の正規表現指標。棄却は TTS 前 = 費用ゼロで止まる）
+        朗読: 本文を読み上げ用に整形（sidecar/narration.py）→ 文単位で分割 → TTS → mp3
+        どちらも生成前に clips/ を空にし、前回失敗分の断片が混ざらないようにする
         │  結果は gateway が episode に永続化（audio_file は PODCASTS_FOLDER 相対）
         ▼
      フロント :3000（Next.js）
@@ -38,7 +43,8 @@ SurrealDB
 | コンポーネント | 責務 | 主要ファイル |
 |---|---|---|
 | gateway（Rust） | オーディオブックのCRUD・章分割・生成オーケストレーション・図API | `gateway/src/{handlers,repo,chapters,sidecar,models}.rs` |
-| sidecar（Python） | LLM/TTS 実行（podcast-creator をラップ、Rust に等価物が無い部分だけ） | `sidecar/{podcast_sidecar,podcast_runner}.py` |
+| sidecar（Python） | LLM/TTS 実行（podcast-creator をラップ、Rust に等価物が無い部分だけ）・朗読用の本文整形 | `sidecar/{podcast_sidecar,podcast_runner,narration}.py` |
+| export | 完成章の集約・ID3 タグ・章マーカー付き m4b | `scripts/export_audiobook.py` |
 | ingest | 変換出力の取り込み・キャプション・埋め込み投入 | `scripts/ingest_book.py` |
 | MCP | 蔵書ナレッジの外部公開 | `scripts/book_mcp_server.py` |
 | mentor | 師匠グラフ（recall→respond→memorize、傾斜再ランク）と UI 用 REST（consult/speak/messages/memories/weights） | `open_notebook/graphs/mentor.py`, `api/mentor_service.py`, `api/routers/mentor.py` |

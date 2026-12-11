@@ -158,11 +158,22 @@ api:
 
 .PHONY: export-audiobook
 
-# Export an audiobook into one human-readable folder + playlist.
+# Export an audiobook into one human-readable folder + playlist (ID3-tagged mp3s).
 #   make export-audiobook AUDIOBOOK=audiobook:xxxx [OUT=data/audiobooks]
+#   make export-audiobook AUDIOBOOK=audiobook:xxxx M4B=1 AUTHOR="著者名"
+#     → 章マーカー付きの <書名>.m4b も作る（ffmpeg 必須。Apple Books 等で章送り可）
 export-audiobook:
 	uv run --env-file .env python scripts/export_audiobook.py \
-		--audiobook "$(AUDIOBOOK)" --out "$(or $(OUT),data/audiobooks)"
+		--audiobook "$(AUDIOBOOK)" --out "$(or $(OUT),data/audiobooks)" \
+		$(if $(M4B),--m4b) $(if $(AUTHOR),--author "$(AUTHOR)")
+
+.PHONY: resume-audiobook
+
+# Re-queue every chapter that has no audio yet (failed, or orphaned by a gateway
+# restart). Chapters still generating are left alone.
+#   make resume-audiobook AUDIOBOOK=audiobook:xxxx
+resume-audiobook:
+	curl -fsS -X POST "$(or $(GATEWAY),http://localhost:8088)/audiobooks/$(AUDIOBOOK)/resume"; echo
 
 .PHONY: set-book-models
 

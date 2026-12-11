@@ -1,0 +1,1 @@
+REMOVE FIELD IF EXISTS mode ON TABLE audiobook;

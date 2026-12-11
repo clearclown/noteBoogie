@@ -138,3 +138,22 @@ class TestMigration32:
         for preset in ("generalist", "engineer", "editor", "researcher"):
             assert preset in sql
         assert "INSERT IGNORE" in sql  # 再適用でユーザー編集を壊さない
+
+
+class TestMigration33:
+    def test_files_exist_and_registered(self):
+        assert (MIGRATIONS / "33.surrealql").exists()
+        assert (MIGRATIONS / "33_down.surrealql").exists()
+        src = (MIGRATIONS.parent / "async_migrate.py").read_text()
+        for name in ("33.surrealql", "33_down.surrealql"):
+            assert f"migrations/{name}" in src, f"{name} not registered"
+
+    def test_audiobook_mode_field(self):
+        sql = read("33.surrealql")
+        assert "DEFINE FIELD IF NOT EXISTS mode ON TABLE audiobook" in sql
+        assert "option<string>" in sql  # 既存行（モード無し）を壊さない
+        for mode in ("commentary", "narration"):
+            assert f'"{mode}"' in sql
+
+    def test_down_removes_mode(self):
+        assert "REMOVE FIELD IF EXISTS mode ON TABLE audiobook" in read("33_down.surrealql")

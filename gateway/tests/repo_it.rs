@@ -8,7 +8,7 @@ use serde_json::json;
 #[tokio::test]
 async fn create_and_list_audiobook() {
     let db = connect_mem().await;
-    let id = repo::create_audiobook(&db, "ab1", "My Book", Some("source:s1"), "brief", 2)
+    let id = repo::create_audiobook(&db, "ab1", "My Book", Some("source:s1"), "brief", 2, "commentary")
         .await
         .unwrap();
     assert_eq!(id, "audiobook:ab1");
@@ -24,7 +24,7 @@ async fn create_and_list_audiobook() {
 #[tokio::test]
 async fn get_audiobook_some_and_none() {
     let db = connect_mem().await;
-    repo::create_audiobook(&db, "abx", "X", None, "b", 0)
+    repo::create_audiobook(&db, "abx", "X", None, "b", 0, "commentary")
         .await
         .unwrap();
 
@@ -39,7 +39,7 @@ async fn get_audiobook_some_and_none() {
 #[tokio::test]
 async fn chapters_are_returned_in_index_order() {
     let db = connect_mem().await;
-    repo::create_audiobook(&db, "abc", "Book", None, "b", 3)
+    repo::create_audiobook(&db, "abc", "Book", None, "b", 3, "commentary")
         .await
         .unwrap();
     let ep = json!({"name": "book_navigator"});
@@ -64,7 +64,7 @@ async fn chapters_are_returned_in_index_order() {
 #[tokio::test]
 async fn set_episode_result_records_audio_and_json() {
     let db = connect_mem().await;
-    repo::create_audiobook(&db, "abr", "Book", None, "b", 1)
+    repo::create_audiobook(&db, "abr", "Book", None, "b", 1, "commentary")
         .await
         .unwrap();
     let ep = json!({"name": "book_navigator"});
@@ -97,7 +97,7 @@ async fn set_episode_result_records_audio_and_json() {
 #[tokio::test]
 async fn delete_audiobook_cascades_and_returns_audio_paths() {
     let db = connect_mem().await;
-    repo::create_audiobook(&db, "abd", "Book", None, "b", 2)
+    repo::create_audiobook(&db, "abd", "Book", None, "b", 2, "commentary")
         .await
         .unwrap();
     let ep = json!({"name": "book_navigator"});
@@ -209,7 +209,7 @@ async fn figures_empty_for_unknown_source() {
 #[tokio::test]
 async fn set_episode_result_wraps_invalid_json_as_null() {
     let db = connect_mem().await;
-    repo::create_audiobook(&db, "abj", "B", None, "b", 1).await.unwrap();
+    repo::create_audiobook(&db, "abj", "B", None, "b", 1, "commentary").await.unwrap();
     let ep = json!({"name": "p"});
     let eid = repo::create_chapter_episode(&db, "ej0", "abj", "c", &ep, &ep, "b", "x", 0, "C")
         .await
@@ -220,4 +220,58 @@ async fn set_episode_result_wraps_invalid_json_as_null() {
         .unwrap();
     let chapters = repo::get_chapters(&db, "audiobook:abj").await.unwrap();
     assert_eq!(chapters[0].audio_file.as_deref(), Some("e/a.mp3"));
+}
+
+#[tokio::test]
+async fn audiobook_mode_roundtrips_and_reaches_retry_info() {
+    let db = connect_mem().await;
+    repo::create_audiobook(&db, "abn", "Narrated", None, "b", 1, "narration")
+        .await
+        .unwrap();
+    let found = repo::get_audiobook(&db, "audiobook:abn").await.unwrap().unwrap();
+    assert_eq!(found.mode.as_deref(), Some("narration"));
+
+    let ep = json!({"name": "book_navigator"});
+    let sp = json!({"name": "book_navigator_mentor"});
+    let eid = repo::create_chapter_episode(
+        &db, "en0", "abn", "第1章 はじめに", &ep, &sp, "brief", "本文", 0, "はじめに",
+    )
+    .await
+    .unwrap();
+    let info = repo::get_chapter_retry_info(&db, &eid).await.unwrap().unwrap();
+    assert_eq!(info.mode.as_deref(), Some("narration"));
+    assert_eq!(info.name.as_deref(), Some("第1章 はじめに"));
+    assert_eq!(info.id.as_deref(), Some("episode:en0"));
+    assert_eq!(info.speaker_profile_name.as_deref(), Some("book_navigator_mentor"));
+}
+
+#[tokio::test]
+async fn unfinished_chapters_are_the_audio_less_ones_in_order() {
+    let db = connect_mem().await;
+    repo::create_audiobook(&db, "abu", "Book", None, "b", 3, "commentary")
+        .await
+        .unwrap();
+    let p = json!({"name": "p"});
+    let e2 = repo::create_chapter_episode(&db, "eu2", "abu", "c2", &p, &p, "b", "x", 2, "C2")
+        .await
+        .unwrap();
+    let e0 = repo::create_chapter_episode(&db, "eu0", "abu", "c0", &p, &p, "b", "x", 0, "C0")
+        .await
+        .unwrap();
+    let e1 = repo::create_chapter_episode(&db, "eu1", "abu", "c1", &p, &p, "b", "x", 1, "C1")
+        .await
+        .unwrap();
+    // Chapter 1 finished; chapter 2 failed earlier; chapter 0 never ran.
+    repo::set_episode_result(&db, &e1, "/d/podcasts/e/a.mp3", "[]", "{}")
+        .await
+        .unwrap();
+    repo::set_episode_error(&db, &e2, "boom").await.unwrap();
+
+    let pending = repo::get_unfinished_chapters(&db, "audiobook:abu").await.unwrap();
+    let ids: Vec<_> = pending.iter().filter_map(|c| c.id.clone()).collect();
+    assert_eq!(ids, vec![e0, e2]);
+    assert!(repo::get_unfinished_chapters(&db, "audiobook:none")
+        .await
+        .unwrap()
+        .is_empty());
 }

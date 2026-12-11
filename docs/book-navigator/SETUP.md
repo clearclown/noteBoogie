@@ -44,6 +44,7 @@ ai_bridge/ai_venv/bin/python -c "import torch; print(torch.backends.mps.is_avail
 | `NEXT_PUBLIC_GATEWAY_URL` | フロント→gateway の上書き（未設定ならアクセス元ホスト名から実行時導出、frontend 側の env） |
 | `MENTOR_TTS_VOICE` | 師匠回答の読み上げボイス（既定 kore） |
 | `SIDECAR_GATE` / `SIDECAR_GATE_THRESHOLD` | 台本の品質ゲート（既定 ON / 閾値 0.6）。未達は批評付き再生成1回→棄却 |
+| `SIDECAR_NARRATION_CHUNK_CHARS` / `SIDECAR_NARRATION_FIGURES` | 朗読モードの1回あたりのTTS文字数（既定500・最小80）と、図キャプションを読むか（既定 ON） |
 | `SUPERBOOK_DIR` | GUI 取り込みジョブが使うコンバータの場所（既定 ../Rust_DN_SuperBook_PDF_Converter/superbook-pdf） |
 | `ASK_EVIDENCE_FLOOR` / `MENTOR_EVIDENCE_FLOOR` | Self-RAG の根拠下限（既定 0.4）。検索類似度がこれ未満なら「根拠なし」と正直に断る |
 

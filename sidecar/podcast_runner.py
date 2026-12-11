@@ -547,6 +547,101 @@ async def create_podcast_single_pass(
     return await _audio_graph.ainvoke(state, config=config)
 
 
+NARRATION_MODE = "narration"
+COMMENTARY_MODE = "commentary"
+
+
+def normalize_mode(mode: str | None) -> str:
+    """'' / None / 'commentary' → commentary、'narration' → narration。それ以外は ValueError。"""
+    value = (mode or COMMENTARY_MODE).strip().lower()
+    if value not in (COMMENTARY_MODE, NARRATION_MODE):
+        raise ValueError(f"未知の生成モードです: {mode!r}（commentary / narration）")
+    return value
+
+
+def reset_clips_dir(output_dir: str | Path) -> None:
+    """前回試行のクリップを消す。
+
+    podcast-creator の combine_audio_files は clips/ の *.mp3 を glob して全結合する。
+    同じ出力先で章を再生成（リトライ・再開）したとき、前回の方がクリップ数が
+    多いと**古い末尾クリップが新しい章音声の後ろに混入**する。生成の直前に空にする。
+    """
+    clips = Path(output_dir) / "clips"
+    if clips.is_dir():
+        for clip in clips.glob("*.mp3"):
+            clip.unlink(missing_ok=True)
+
+
+def require_audio_file(result: Any) -> None:
+    """結合結果が実在する音声ファイルであることを確かめる。
+
+    combine_audio_files はクリップが無いと例外を投げずに
+    "ERROR: No audio segment data" という文字列を「パス」として返すため、
+    そのまま gateway に渡ると audio_file に不正な値が保存され、章が
+    完成扱いのまま再生できなくなる。ここで ValueError にして失敗として記録させる。
+    """
+    final = result.get("final_output_file_path") if result else None
+    if not final or str(final).startswith("ERROR") or not Path(str(final)).is_file():
+        raise ValueError(f"章音声ファイルが生成されませんでした: {final!r}")
+
+
+async def create_narration(
+    *,
+    content: str,
+    chapter_title: str,
+    episode_name: str,
+    output_dir: str,
+    speaker_config: str,
+) -> dict:
+    """朗読モード: 章本文をそのまま TTS で読み上げる（台本LLM・品質ゲートなし）。
+
+    sidecar.narration が本文を読み上げ単位に分割し、それを1人話者の transcript
+    として podcast-creator の TTS + 結合ノードへそのまま渡す。LLM を通らないので
+    本文に無い内容は入り込まず、費用は TTS のみ。
+    """
+    from pathlib import Path as _Path
+
+    from podcast_creator.core import Dialogue
+    from podcast_creator.speakers import load_speaker_config
+    from podcast_creator.state import PodcastState
+
+    from sidecar.narration import build_narration_chunks
+
+    global _audio_graph
+    if _audio_graph is None:
+        _audio_graph = _build_audio_graph()
+
+    chunks = build_narration_chunks(content, chapter_title)
+    if not chunks:
+        raise ValueError("朗読する本文がありません（章が空です）")
+
+    speaker_profile = load_speaker_config(speaker_config)
+    if not speaker_profile.speakers:
+        raise ValueError(f"話者プロファイル '{speaker_config}' に話者がいません")
+    narrator = speaker_profile.speakers[0].name
+
+    output_path = _Path(output_dir)
+    output_path.mkdir(exist_ok=True, parents=True)
+    logger.info(
+        f"narration: {len(chunks)} clips, {sum(len(c) for c in chunks)} chars "
+        f"(speaker={narrator})"
+    )
+    state = PodcastState(
+        content=content,
+        briefing="",
+        num_segments=1,
+        language=None,
+        outline=None,
+        transcript=[Dialogue(speaker=narrator, dialogue=c) for c in chunks],
+        audio_clips=[],
+        final_output_file_path=None,
+        output_dir=output_path,
+        episode_name=episode_name,
+        speaker_profile=speaker_profile,
+    )
+    return await _audio_graph.ainvoke(state, config={"configurable": {}})
+
+
 @dataclass
 class CreatePodcastResult:
     final_output_file_path: Optional[str]
@@ -680,18 +775,41 @@ async def run_create_podcast(
     output_dir: str,
     speaker_config: str,
     episode_profile: str,
+    mode: str = "",
+    chapter_title: str = "",
 ) -> CreatePodcastResult:
     """Generate one episode's audio (one outline -> N segments -> one mp3).
 
     The caller (Rust gateway) loops this per chapter for audiobooks and owns
     the output_dir (a per-episode UUID directory) and persistence.
+
+    mode="narration" reads the chapter text as-is (no LLM); the default
+    ("" / "commentary") is the quality-gated mentor monologue.
     """
     import os
 
+    mode = normalize_mode(mode)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
+    reset_clips_dir(output_dir)
     _install_transcript_key_repair()
     _install_tts_parts_guard()
     await _configure_podcast_creator()
+
+    if mode == NARRATION_MODE:
+        logger.info(f"Sidecar create_podcast: episode_name={episode_name} mode=narration")
+        result = await create_narration(
+            content=content,
+            chapter_title=chapter_title,
+            episode_name=episode_name,
+            output_dir=output_dir,
+            speaker_config=speaker_config,
+        )
+        require_audio_file(result)
+        return CreatePodcastResult(
+            final_output_file_path=str(result.get("final_output_file_path")),
+            transcript=_to_jsonable(result.get("transcript")),
+            outline=None,
+        )
 
     # Single-pass (no outline LLM) is the DEFAULT: measured on the full book
     # it scored higher than two-pass (reward 0.83-0.90 vs 0.72 avg), halves
@@ -719,6 +837,11 @@ async def run_create_podcast(
             speaker_config=speaker_config,
             episode_profile=episode_profile,
         )
+
+    final = result.get("final_output_file_path") if result else None
+    if final is not None and str(final).startswith("ERROR"):
+        # combine_audio_files がクリップ0件で返すエラー文字列をパスとして保存させない
+        raise ValueError(f"章音声ファイルが生成されませんでした: {final}")
 
     return CreatePodcastResult(
         final_output_file_path=(

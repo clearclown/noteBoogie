@@ -25,8 +25,12 @@ export interface Audiobook {
   source_id: string | null
   briefing: string | null
   chapter_count: number | null
+  /** "commentary" (mentor-style explanation) or "narration" (read aloud as written). Older books: null = commentary. */
+  mode?: AudiobookMode | null
   created?: string | null
 }
+
+export type AudiobookMode = 'commentary' | 'narration'
 
 export interface GenerateAudiobookRequest {
   audiobook_name: string
@@ -38,6 +42,16 @@ export interface GenerateAudiobookRequest {
   episode_profile?: string
   /** Speaker profile name (voice/TTS preset); gateway default: book_navigator_mentor */
   speaker_profile?: string
+  /** "commentary" (default) or "narration" (verbatim, no script LLM). */
+  mode?: AudiobookMode
+}
+
+export interface ResumeAudiobookResponse {
+  /** processing: chapters queued; already_running: all unfinished chapters are in flight; complete: nothing left. */
+  status: 'processing' | 'already_running' | 'complete'
+  id: string
+  queued: number
+  already_running: number
 }
 
 export interface GenerateAudiobookResponse {
