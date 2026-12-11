@@ -5,6 +5,7 @@
 //! persistence (relative audio path + transcript array wrapping), and the
 //! keep-going behavior when one chapter fails.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -18,6 +19,9 @@ use serde_json::Value;
 use tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 
 struct MockSidecar;
+
+/// (mode, chapter_title) of every CreatePodcast call the mock received.
+static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 #[tonic::async_trait]
 impl PodcastSidecar for MockSidecar {
@@ -36,6 +40,13 @@ impl PodcastSidecar for MockSidecar {
         request: TonicRequest<CreatePodcastRequest>,
     ) -> Result<TonicResponse<CreatePodcastResponse>, Status> {
         let req = request.into_inner();
+        SEEN.lock()
+            .unwrap()
+            .push((req.mode.clone(), req.chapter_title.clone()));
+        // Slow chapter: keeps it "in flight" long enough to observe the 409.
+        if req.content.contains("SLOW") {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
         // Failure injection: a chapter whose content carries the marker fails
         // permanently — the gateway loop must log and continue.
         if req.content.contains("FAILME") {
@@ -57,6 +68,7 @@ fn router() -> ServerRouter {
     let mut r = ServerRouter::new()
         .endpoint(handlers::get_audiobook)
         .endpoint(handlers::retry_chapter)
+        .endpoint(handlers::resume_audiobook)
         .endpoint(handlers::generate_audiobook);
     let _ = r.register_all_routes();
     r
@@ -253,4 +265,126 @@ async fn background_generation_persists_results_and_survives_failures() {
         .await
         .unwrap();
     assert_eq!(resp.status, StatusCode::NOT_FOUND);
+
+    // Commentary books send mode "commentary" and the display chapter title.
+    assert!(SEEN
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(mode, title)| mode == "commentary" && title == "第一章"));
+
+    // --- Narration mode: stored on the audiobook and forwarded to the sidecar ---
+    let content = format!("# 第1章 はじめに\n{filler}\n\n# 第2章 本論\n{filler}");
+    let body = serde_json::json!({
+        "audiobook_name": "Narrated", "content": content, "mode": "narration"
+    })
+    .to_string();
+    let resp = router().handle(post_json("/audiobooks/generate", &body)).await.unwrap();
+    assert_eq!(resp.status, StatusCode::CREATED);
+    let id = json_body(&resp)["audiobook_id"].as_str().unwrap().to_string();
+    let detail = wait_for(&id, |d| {
+        d["chapters"]
+            .as_array()
+            .map(|cs| cs.iter().all(|c| c["audio_file"].is_string()))
+            .unwrap_or(false)
+    })
+    .await;
+    assert_eq!(detail["mode"], "narration");
+    {
+        let seen = SEEN.lock().unwrap();
+        assert!(seen.contains(&("narration".into(), "第1章 はじめに".into())));
+        assert!(seen.contains(&("narration".into(), "第2章 本論".into())));
+    }
+
+    // --- Unknown mode -> 400, nothing created ---
+    let body = serde_json::json!({"audiobook_name": "X", "content": "本文", "mode": "summary"})
+        .to_string();
+    let resp = router().handle(post_json("/audiobooks/generate", &body)).await.unwrap();
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
+
+    // --- Resume: failed chapters are re-queued in order, finished ones untouched ---
+    let content = format!(
+        "# 第一章\nFAILME {filler}\n\n# 第二章\nOK {filler}\n\n# 第三章\nFAILME {filler}"
+    );
+    let body = serde_json::json!({"audiobook_name": "Resume Me", "content": content}).to_string();
+    let resp = router().handle(post_json("/audiobooks/generate", &body)).await.unwrap();
+    let id = json_body(&resp)["audiobook_id"].as_str().unwrap().to_string();
+    let detail = wait_for(&id, |d| {
+        d["chapters"].as_array().map_or(false, |cs| {
+            cs.iter()
+                .all(|c| c["audio_file"].is_string() || c["generation_error"].is_string())
+        })
+    })
+    .await;
+    let finished_audio = detail["chapters"][1]["audio_file"].as_str().unwrap().to_string();
+    db.query(
+        "UPDATE episode SET content = string::replace(content, 'FAILME', 'FIXED') \
+         WHERE type::string(audiobook) = $ab RETURN NONE",
+    )
+    .bind(("ab", id.clone()))
+    .await
+    .unwrap()
+    .check()
+    .unwrap();
+
+    let resp = router()
+        .handle(post_json(&format!("/audiobooks/{id}/resume"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status, StatusCode::OK);
+    let body = json_body(&resp);
+    assert_eq!(body["status"], "processing");
+    assert_eq!(body["queued"], 2);
+    let detail = wait_for(&id, |d| {
+        d["chapters"]
+            .as_array()
+            .map_or(false, |cs| cs.iter().all(|c| c["audio_file"].is_string()))
+    })
+    .await;
+    assert_eq!(detail["chapters"][1]["audio_file"], finished_audio.as_str());
+    assert!(detail["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["generation_error"].is_null()));
+
+    // Nothing left to do.
+    let resp = router()
+        .handle(post_json(&format!("/audiobooks/{id}/resume"), "{}"))
+        .await
+        .unwrap();
+    let body = json_body(&resp);
+    assert_eq!(body["status"], "complete");
+    assert_eq!(body["queued"], 0);
+
+    // Unknown audiobook -> 404.
+    let resp = router()
+        .handle(post_json("/audiobooks/audiobook:nope/resume", "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status, StatusCode::NOT_FOUND);
+
+    // --- A chapter still generating is not started twice (409 / already_running) ---
+    let content = format!("SLOW {filler}");
+    let body = serde_json::json!({"audiobook_name": "Slow", "content": content}).to_string();
+    let resp = router().handle(post_json("/audiobooks/generate", &body)).await.unwrap();
+    let id = json_body(&resp)["audiobook_id"].as_str().unwrap().to_string();
+    let detail = router().handle(get(&format!("/audiobooks/{id}"))).await.unwrap();
+    let chapter_id = json_body(&detail)["chapters"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resp = router()
+        .handle(post_json(&format!("/chapters/{chapter_id}/retry"), "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status, StatusCode::CONFLICT);
+    let resp = router()
+        .handle(post_json(&format!("/audiobooks/{id}/resume"), "{}"))
+        .await
+        .unwrap();
+    let body = json_body(&resp);
+    assert_eq!(body["status"], "already_running");
+    assert_eq!(body["queued"], 0);
+    wait_for(&id, |d| d["chapters"][0]["audio_file"].is_string()).await;
 }

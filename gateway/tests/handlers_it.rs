@@ -129,8 +129,9 @@ async fn db_backed_handler_flows() {
     let chapters = detail["chapters"].as_array().unwrap();
     assert_eq!(chapters.len(), 2);
     assert_eq!(chapters[0]["chapter_index"], 0);
-    assert_eq!(chapters[0]["name"], "第1章：第一章 序");
-    assert_eq!(chapters[1]["name"], "第2章：第二章 本論");
+    // Titles that already carry a 第N章 marker are not prefixed a second time.
+    assert_eq!(chapters[0]["name"], "第一章 序");
+    assert_eq!(chapters[1]["name"], "第二章 本論");
     assert!(chapters[0]["audio_file"].is_null());
     assert!(chapters[0]["feedback"].is_null(), "unrated chapter -> null feedback");
 

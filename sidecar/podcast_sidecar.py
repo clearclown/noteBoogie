@@ -5,7 +5,8 @@ Env:  SIDECAR_ADDRESS (default [::]:50069)
 
 Implements protos/podcast.proto (noteboogie.podcast.v1.PodcastSidecar):
   - Ping          liveness probe
-  - CreatePodcast wraps podcast-creator (outline/transcript LLM + TTS)
+  - CreatePodcast wraps podcast-creator (outline/transcript LLM + TTS), or
+                  reads the chapter text as-is when mode="narration" (TTS only)
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ class PodcastSidecarServicer(podcast_pb2_grpc.PodcastSidecarServicer):
                 output_dir=request.output_dir,
                 speaker_config=request.speaker_config,
                 episode_profile=request.episode_profile,
+                mode=request.mode,
+                chapter_title=request.chapter_title,
             )
         except ValueError as e:
             # Permanent/validation error -> INVALID_ARGUMENT

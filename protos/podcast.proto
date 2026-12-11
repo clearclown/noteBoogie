@@ -40,6 +40,13 @@ message CreatePodcastRequest {
   string speaker_config = 5;
   // EpisodeProfile.name (podcast-creator episode_profile).
   string episode_profile = 6;
+  // Generation mode. "" or "commentary": transcript LLM rewrites the chapter
+  // into a mentor monologue (quality-gated). "narration": the chapter text is
+  // read aloud as-is (no LLM, TTS only) — a conventional audiobook.
+  string mode = 7;
+  // Display title announced at the start of a narrated chapter
+  // (e.g. "第1章 はじめに"). Ignored in commentary mode.
+  string chapter_title = 8;
 }
 
 message CreatePodcastResponse {

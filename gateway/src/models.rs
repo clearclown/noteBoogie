@@ -13,6 +13,10 @@ pub struct Audiobook {
     pub chapter_count: Option<i64>,
     #[serde(default)]
     pub created: Option<String>,
+    /// Generation mode ("commentary" / "narration"); None on pre-migration-33 rows
+    /// (those were all commentary).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 /// One chapter episode as exposed to clients.
@@ -55,6 +59,28 @@ pub struct GenerateAudiobookRequest {
     pub briefing_suffix: Option<String>,
     #[serde(default)]
     pub max_chapters: Option<usize>,
+    /// "commentary" (default): mentor monologue rewritten by the transcript LLM.
+    /// "narration": the chapter text read aloud as-is (TTS only, no LLM).
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+/// Generation mode: the transcript LLM rewrites each chapter into a mentor
+/// monologue (quality-gated).
+pub const MODE_COMMENTARY: &str = "commentary";
+/// Generation mode: the chapter text is read aloud verbatim (no LLM).
+pub const MODE_NARRATION: &str = "narration";
+
+/// Normalize a requested mode. Absent/empty means commentary (the historical
+/// behaviour); anything other than the two known modes is rejected.
+pub fn normalize_mode(raw: Option<&str>) -> Result<&'static str, String> {
+    match raw.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some(MODE_COMMENTARY) => Ok(MODE_COMMENTARY),
+        Some(MODE_NARRATION) => Ok(MODE_NARRATION),
+        Some(other) => Err(format!(
+            "unknown mode '{other}' (expected '{MODE_COMMENTARY}' or '{MODE_NARRATION}')"
+        )),
+    }
 }
 
 fn default_episode_profile() -> String {
@@ -114,6 +140,16 @@ mod tests {
         assert!(req.content.is_none());
         assert!(req.briefing_suffix.is_none());
         assert!(req.max_chapters.is_none());
+        assert!(req.mode.is_none());
+    }
+
+    #[test]
+    fn normalize_mode_defaults_to_commentary_and_rejects_unknown() {
+        assert_eq!(normalize_mode(None), Ok(MODE_COMMENTARY));
+        assert_eq!(normalize_mode(Some("")), Ok(MODE_COMMENTARY));
+        assert_eq!(normalize_mode(Some(" Narration ")), Ok(MODE_NARRATION));
+        assert_eq!(normalize_mode(Some("commentary")), Ok(MODE_COMMENTARY));
+        assert!(normalize_mode(Some("summary")).is_err());
     }
 
     #[test]
@@ -126,6 +162,7 @@ mod tests {
                 briefing: Some("b".into()),
                 chapter_count: Some(1),
                 created: None,
+                mode: Some("narration".into()),
             },
             chapters: vec![ChapterEpisode {
                 id: Some("episode:e".into()),
@@ -141,6 +178,7 @@ mod tests {
         // #[serde(flatten)]: audiobook fields sit at the top level, no nesting.
         assert_eq!(v["id"], "audiobook:a");
         assert_eq!(v["name"], "N");
+        assert_eq!(v["mode"], "narration");
         assert!(v.get("audiobook").is_none());
         assert_eq!(v["chapters"][0]["chapter_title"], "序");
         assert!(v["chapters"][0]["audio_file"].is_null());

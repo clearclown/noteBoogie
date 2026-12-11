@@ -17,7 +17,7 @@ mangaga連携は[要件策定の段階](MANGAGA_INTEGRATION.md)であり、接�
 1. **スキャン和書PDF → Markdown**: 姉妹リポ [Rust_DN_SuperBook_PDF_Converter](https://github.com/clearclown/Rust_DN_SuperBook_PDF_Converter) が YomiToku OCR（Apple Silicon MPS 加速）で変換。**縦書きの右→左段組**・**章見出し（第N章）**・**表（Markdown表として復元）**・**図の切り出し**・章/図マニフェスト出力に対応
 2. **取り込み**: 本文を Open Notebook の Source として登録し、図は Claude vision で**日本語キャプション化**（音声用に本文へ【図: …】マーカーを埋め込み）、全文をチャンク埋め込み
 3. **質問**: 既存の chat / ask（LangGraph）で「この本に質問」— 本文グラウンディング・引用付き回答
-4. **オーディオブック生成**: Rust gateway が章分割（柱・目次ノイズのガードレール付き）→ 章ごとに 台本LLM → TTS → mp3。台本プロンプトは**強化学習ハーネスで自動チューニング済み**
+4. **オーディオブック生成**: Rust gateway が章分割（柱・目次ノイズのガードレール付き）→ 章ごとに 台本LLM → TTS → mp3。台本プロンプトは**強化学習ハーネスで自動チューニング済み**。本文をそのまま読み上げる**朗読モード**、止まった章の**一括再開**、章マーカー付き **m4b 書き出し**にも対応
 5. **視聴**: フロントの「オーディオブック」タブでトラックリスト再生（連続再生・生成中/失敗の可視化）+ 章ごとの**図ギャラリー**
 6. **外部連携**: MCP サーバーで蔵書を Claude Desktop / Claude Code から検索・質問可能
 7. **モデルは差し替え自由**: GUI（テンプレート/モデル設定）と CLI（`make set-book-models`）で台本・TTS・チャットのモデルを選択。TTS は OpenAI 互換サーバ（kokoro 等）で**ローカル実行**も可能
@@ -40,7 +40,7 @@ mangaga連携は[要件策定の段階](MANGAGA_INTEGRATION.md)であり、接�
 
 - **Rust gateway**: `gateway/`（reinhardt-web 0.3.0-rc.5、SurrealDB Rust SDK 直結、CORS 有効）
 - **Python sidecar**: `sidecar/`（LLM/TTS は Python 資産＝podcast-creator をそのまま利用）
-- **DB**: SurrealDB。追加マイグレーションは 24（audiobook/章リンク+プロファイル）・25（book_figure+図ナレーション指示）・26（章の生成エラー可視化）・27（mentor_memory 長期記憶）・28（mentor_message 会話ログ + mentor_source_weight 学習傾斜）
+- **DB**: SurrealDB。追加マイグレーションは 24（audiobook/章リンク+プロファイル）・25（book_figure+図ナレーション指示）・26（章の生成エラー可視化）・27（mentor_memory 長期記憶）・28（mentor_message 会話ログ + mentor_source_weight 学習傾斜）・33（audiobook の形式 mode：解説 / 朗読）
 
 ## クイックスタート
 

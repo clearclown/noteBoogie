@@ -4,6 +4,7 @@ import {
   BookFigure,
   GenerateAudiobookRequest,
   GenerateAudiobookResponse,
+  ResumeAudiobookResponse,
 } from '@/lib/types/audiobooks'
 
 /**
@@ -69,9 +70,22 @@ export const audiobooksApi = {
       `${getGatewayUrl()}/chapters/${encodeURIComponent(chapterId)}/retry`,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
     )
-    if (!response.ok) {
+    // 409 = the chapter is already being generated; nothing to do.
+    if (!response.ok && response.status !== 409) {
       throw new Error(`Gateway retry failed (${response.status})`)
     }
+  },
+
+  /** Re-queue every chapter that still has no audio (e.g. after a gateway restart). */
+  resume: async (audiobookId: string) => {
+    const response = await fetch(
+      `${getGatewayUrl()}/audiobooks/${encodeURIComponent(audiobookId)}/resume`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
+    )
+    if (!response.ok) {
+      throw new Error(`Gateway resume failed (${response.status})`)
+    }
+    return (await response.json()) as ResumeAudiobookResponse
   },
 
   figureImageUrl: (figureId: string) =>

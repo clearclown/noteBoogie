@@ -54,12 +54,27 @@ make ingest-book DIR=data/books/本 PDF=input/本.pdf TITLE=本のタイトル
 
 http://localhost:3000/podcasts → **オーディオブック**タブ:
 
-- **オーディオブック生成** ボタン → 本（Source）を選択 → **台本モデルと声のプロファイルを選択**（コスト/品質は生成ごとにユーザーが選ぶ。`--create-presets` で節約プリセットを追加可能）→ 生成開始
+- **オーディオブック生成** ボタン → 本（Source）を選択 → **形式（解説 / 朗読）を選択** → **台本モデルと声のプロファイルを選択**（コスト/品質は生成ごとにユーザーが選ぶ。`--create-presets` で節約プリセットを追加可能）→ 生成開始
 - 章は H1 見出しで分割され、柱の重複・目次行・200字未満の断片は自動でマージ（ハルシネーション対策）
 - トラックリスト: 生成中=バッジ / 失敗=赤バッジ（ホバーでエラー内容）/ 完了=クリックで再生
 - **連続再生** ON で章末→次章へ自動送り（設定は永続化）
 - **図ギャラリー**: 再生中の章の図＋キャプションを表示（未選択時は全図）
 - **👍/👎**: 完了章に感想を付けられる（もう一度押すと取り消し）。プロンプト最適化の報酬データになる
+- **未完了の章を再開**: 音声がまだ無い章（失敗・ゲートウェイ再起動で止まった章）をまとめて生成し直す。生成中の章は二重に走らない
+
+### 形式：解説と朗読
+
+| 形式 | 内容 | 台本LLM | 品質ゲート |
+|---|---|---|---|
+| 解説（既定） | メンターが章ごとに「課題→要点→アクションプラン」を語る | 使う | 使う |
+| 朗読 | 章の本文をそのまま読み上げる（いわゆるオーディオブック） | 使わない | 使わない |
+
+朗読は本文を Markdown から読み上げ用の文章に整えてから TTS に渡します。
+見出しは文として読み、表は行ごとに「、」でつなぎ、画像・URL・脚注記号は読みません。
+OCR の行内改行は日本語の間では空白なしでつなぎます。長い章は文の切れ目で
+`SIDECAR_NARRATION_CHUNK_CHARS`（既定500字、最小80字）ごとに分けて合成します。
+`【図: …】` のキャプションは既定で「（図：…）」として読み、`SIDECAR_NARRATION_FIGURES=0` で読みません。
+費用は TTS だけになり、台本モデルの選択は使われません。
 
 ### 聴いている章について質問する
 
@@ -86,7 +101,12 @@ CLI から生成する場合:
 curl -X POST http://localhost:8088/audiobooks/generate \
   -H 'content-type: application/json' \
   -d '{"audiobook_name":"本のタイトル","source_id":"source:xxxx"}'
-# 任意: "max_chapters": 2（試し生成）, "briefing_suffix": "追加指示"
+# 任意: "max_chapters": 2（試し生成）, "briefing_suffix": "追加指示", "mode": "narration"（朗読）
+
+# 失敗・停止した章をまとめて再開（生成中の章はスキップ）
+make resume-audiobook AUDIOBOOK=audiobook:xxxx
+# = curl -X POST http://localhost:8088/audiobooks/audiobook:xxxx/resume
+# 応答 status: processing（queued 章を投入）/ already_running（全部生成中）/ complete（完成済み）
 ```
 
 ### mp3 の持ち出し（1フォルダに集約）
@@ -97,7 +117,15 @@ curl -X POST http://localhost:8088/audiobooks/generate \
 ```bash
 make export-audiobook AUDIOBOOK=audiobook:xxxx   # → data/audiobooks/<タイトル>/
 # 01_第1章….mp3 … 13_第3部….mp3 + playlist.m3u8（コピーの代わりに --link でハードリンク可）
+
+make export-audiobook AUDIOBOOK=audiobook:xxxx M4B=1 AUTHOR="著者名"
+# 上に加えて <タイトル>.m4b（章マーカー付き1ファイル、AAC 64kbps）を作る
 ```
+
+ffmpeg があれば各 mp3 に ID3 タグ（タイトル=章名、アルバム=本、トラック番号、ジャンル Audiobook、
+`AUTHOR` 指定時はアーティスト）を付けます。`--no-tags` でタグ付けを省略、
+ffmpeg が無い環境ではタグなしのコピーになり、`--m4b` はエラーになります。
+音声のない章があると export はその章を飛ばして一覧を表示し、再開コマンドを案内します。
 
 ## 5. MCP（Claude Desktop / Claude Code から蔵書を使う）
 
@@ -222,6 +250,7 @@ uv run --env-file .env python scripts/optimize_briefing.py \
 | 変換結果が「全ページ画像扱い・章0」 | YomiToku venv が `ai_bridge/ai_venv` に無い（SETUP.md §2）。警告ログ「YomiToku利用不可」を確認 |
 | 取り込み後、チャットが本文を知らない | worker 未起動で埋め込み未処理。`make worker-start` 後にジョブが流れる |
 | 章の音声がフロントで再生できない | gateway をリポジトリルート以外から起動すると mp3 が `./data/podcasts` に入らない。`make book-stack` を使う |
-| 生成が「生成中」のまま | sidecar 未起動（gateway 起動ログの `sidecar not reachable` を確認）。失敗時は赤バッジ+エラーが出る |
+| 生成が「生成中」のまま | sidecar 未起動（gateway 起動ログの `sidecar not reachable` を確認）。失敗時は赤バッジ+エラーが出る。gateway を再起動した後は「未完了の章を再開」（`make resume-audiobook`）で続きを生成 |
+| 再試行で 409 が返る | その章はすでに生成中。完了を待つ |
 | フロントから gateway に繋がらない | 接続先はアクセス元ホスト名から実行時導出（`:8088`）。gateway の bind アドレスと、上書きしている場合は `NEXT_PUBLIC_GATEWAY_URL` を確認（CORS は許可済み） |
 | DeepSeek 比較が Insufficient Balance | DeepSeek プラットフォームで残高チャージが必要 |

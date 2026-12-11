@@ -1,0 +1,8 @@
+-- Migration 33: audiobook generation mode (Book Navigator).
+-- "commentary" = the existing mentor monologue rewritten by the transcript LLM.
+-- "narration"  = the chapter text read aloud as-is (TTS only, no LLM).
+-- Rows created before this migration have no mode; the gateway treats a
+-- missing mode as commentary, so no backfill is needed.
+
+DEFINE FIELD IF NOT EXISTS mode ON TABLE audiobook TYPE option<string>
+    ASSERT $value = NONE OR $value IN ["commentary", "narration"];

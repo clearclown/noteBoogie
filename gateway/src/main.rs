@@ -36,6 +36,7 @@ async fn main() {
         .endpoint(handlers::get_audiobook_figures)
         .endpoint(handlers::get_figure_image)
         .endpoint(handlers::retry_chapter)
+        .endpoint(handlers::resume_audiobook)
         .endpoint(handlers::delete_audiobook)
         .endpoint(handlers::generate_audiobook);
     let errors = router.register_all_routes();
